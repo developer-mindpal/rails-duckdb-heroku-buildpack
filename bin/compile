@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ---------- arguments ----------
+BUILD_DIR="$1"
+CACHE_DIR="$2"
+ENV_DIR="$3"
+
+# ---------- configuration ----------
+DEFAULT_VERSION="1.4.3"
+
+if [[ -f "$ENV_DIR/DUCKDB_VERSION" ]]; then
+  DUCKDB_VERSION="$(cat "$ENV_DIR/DUCKDB_VERSION" | tr -d '[:space:]')"
+else
+  DUCKDB_VERSION="$DEFAULT_VERSION"
+fi
+
+DOWNLOAD_URL="https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/libduckdb-linux-amd64.zip"
+INSTALL_DIR="$BUILD_DIR/.heroku/duckdb"
+CACHED_ZIP="$CACHE_DIR/libduckdb-linux-amd64-v${DUCKDB_VERSION}.zip"
+
+# ---------- helpers ----------
+indent() {
+  sed -u 's/^/       /'
+}
+
+# ---------- download ----------
+echo "-----> Installing DuckDB C library v${DUCKDB_VERSION}"
+
+if [[ -f "$CACHED_ZIP" ]]; then
+  echo "Using cached archive" | indent
+else
+  echo "Downloading from ${DOWNLOAD_URL}" | indent
+  mkdir -p "$CACHE_DIR"
+  curl -fsSL "$DOWNLOAD_URL" -o "$CACHED_ZIP"
+  echo "Download complete" | indent
+fi
+
+# ---------- extract & install ----------
+echo "Extracting to ${INSTALL_DIR}" | indent
+
+mkdir -p "$INSTALL_DIR/include" "$INSTALL_DIR/lib"
+
+TMP_DIR="$(mktemp -d)"
+unzip -qo "$CACHED_ZIP" -d "$TMP_DIR"
+
+cp "$TMP_DIR/duckdb.h" "$INSTALL_DIR/include/"
+cp "$TMP_DIR/libduckdb.so" "$INSTALL_DIR/lib/"
+
+rm -rf "$TMP_DIR"
+
+echo "Installed:" | indent
+echo "  include/duckdb.h" | indent
+echo "  lib/libduckdb.so" | indent
+
+# ---------- export env vars for subsequent buildpacks ----------
+BP_DIR="$(cd "$(dirname "$0")/.."; pwd)"
+
+cat > "$BP_DIR/export" <<EOF
+export LD_LIBRARY_PATH="$BUILD_DIR/.heroku/duckdb/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+export LIBRARY_PATH="$BUILD_DIR/.heroku/duckdb/lib\${LIBRARY_PATH:+:\$LIBRARY_PATH}"
+export CPATH="$BUILD_DIR/.heroku/duckdb/include\${CPATH:+:\$CPATH}"
+export BUNDLE_BUILD__DUCKDB="--with-duckdb-dir=$BUILD_DIR/.heroku/duckdb"
+EOF
+
+echo "Exported build-time environment variables" | indent
+
+# ---------- runtime profile script ----------
+PROFILE_DIR="$BUILD_DIR/.profile.d"
+mkdir -p "$PROFILE_DIR"
+
+cat > "$PROFILE_DIR/duckdb.sh" <<'PROFILE'
+export LD_LIBRARY_PATH="${HOME}/.heroku/duckdb/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBRARY_PATH="${HOME}/.heroku/duckdb/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export CPATH="${HOME}/.heroku/duckdb/include${CPATH:+:$CPATH}"
+PROFILE
+
+echo "Created .profile.d/duckdb.sh for runtime" | indent
+echo "-----> DuckDB installation complete"
